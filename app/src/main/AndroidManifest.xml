@@ -5,6 +5,8 @@
     <!-- Detects when the network is back after a drop, so the stream reconnects immediately -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Cast: Android 17 (API 37) asks for this before devices in the home network can be found -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Keeps CPU and Wi-Fi awake during playback -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Needed so the app may open in the foreground after the device starts, on Android 10 and later -->
@@ -36,6 +38,9 @@
         android:usesCleartextTraffic="true"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.ipvio.stream.CastOptionsProvider" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
