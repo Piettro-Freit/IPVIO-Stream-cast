@@ -105,6 +105,9 @@ data class PlayReq(
 fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesItem: Item? = null, onBack: () -> Unit) {
     val ctx = LocalContext.current
     CatFavs.init(ctx)
+    remember { CastController.init(ctx); 0 }
+    val casting = CastController.connected
+    var castPicker by remember { mutableStateOf(false) }
     // T-342b (b2): player, load control and TS switch are built in PlayerBuild.kt (moved without a change)
     // T-342b (b3, b4): the player is the Home preview that plays this channel (handover), the kept player of an earlier screen, or a new one
     val built = remember { PlayerHandover.obtain(ctx, req) }
@@ -513,8 +516,9 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
     fun saveProgress(fromTick: Boolean = false) {
         if (cur.live || cur.archive != null) return
         // Duration unknown (some provider streams report none): remember the position anyway, otherwise "Continue watching" would stay on the old episode
-        val d = player.duration.coerceAtLeast(0L)
-        val p = player.currentPosition
+        val onCast = CastController.connected && CastController.loadedKey == cur.url
+        val d = if (onCast) CastController.duration() else player.duration.coerceAtLeast(0L)
+        val p = if (onCast) CastController.position() else player.currentPosition
         if (p <= 0) return
         if (fromTick && !ProgressSaveLogic.tickSaveNeeded(savedUrl[0], savedAt[0], savedAt[1], cur.url, p, d)) return
         savedUrl[0] = cur.url; savedAt[0] = p; savedAt[1] = d
@@ -546,7 +550,8 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
         History.add(ctx, si.id)
         scrubTarget = -1L
         cur = PlayReq(si.title + " S" + ep.season + "E" + ep.num, v.url, si.id, false, 0L, cur.tmdbId, ep.season, ep.num)
-        if (!openStream(player, v.url, 0L, SubSearch.item(ctx, v.url, subKey()))) { msg = PlayerLogic.MSG_FORMAT; buffering = false; return }
+        // While casting, the open effect sends the new episode to the Chromecast
+        if (!CastController.connected && !openStream(player, v.url, 0L, SubSearch.item(ctx, v.url, subKey()))) { msg = PlayerLogic.MSG_FORMAT; buffering = false; return }
         ping()
     }
 
@@ -619,6 +624,11 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
             else if (!cur.live) onBack()
         }
     })
+
+    // Cast: save the position while watching on the TV, and continue with the next episode at the end
+    LaunchedEffect(casting) { while (casting) { delay(5000); saveProgress(fromTick = true) } }
+    val castEnds = remember { CastController.finished }
+    LaunchedEffect(CastController.finished) { if (casting && CastController.finished != castEnds) onEnded() }
 
     var lastBackAt by remember { mutableLongStateOf(0L) }
     fun handleBack() {
@@ -905,7 +915,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
         if (ScreenAwake.unavailable) { awakeWarn = true; delay(8000); awakeWarn = false }
     }
 
-    LaunchedEffect(cur.url) {
+    LaunchedEffect(cur.url, casting) {
         loadControl.setOnDemand(!cur.live || cur.archive != null)
         tsSplice.on = cur.live && cur.archive == null
         readyOnce = false; stalls = emptyList()
@@ -925,7 +935,21 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
         }
         resolvedUrl = playUrl
         ChannelOpenPerf.mark(ChannelOpenPerfLogic.RESOLVED)   // T-342b (b1): test builds only
-        if (cur.live && cur.archive == null && (LiveTimeshift.wanted(playUrl) || Recorder.isRecording(cur.itemId))) {
+        if (casting) {
+            // Cast: the Chromecast loads the stream itself; the phone stops (IPTV providers often allow one connection only)
+            val isLive = cur.live && cur.archive == null
+            val at = if (isLive) 0L else maxOf(cur.startMs, player.currentPosition)
+            LiveTimeshift.stop()
+            player.stop()
+            player.clearMediaItems()
+            buffering = false; controls = false; tookPending = false
+            CastController.load(cur.url, playUrl, cur.title, isLive, at)
+            return@LaunchedEffect
+        }
+        val castAt = CastController.takeResume(cur.url)?.takeIf { !cur.live }
+        if (castAt != null) {
+            if (!openStream(player, playUrl, castAt, SubSearch.item(ctx, playUrl, subKey()))) { msg = PlayerLogic.MSG_FORMAT; buffering = false }
+        } else if (cur.live && cur.archive == null && (LiveTimeshift.wanted(playUrl) || Recorder.isRecording(cur.itemId))) {
             // Live via the buffer on the device (rewind; with a running recording the same connection)
             if (!LiveTimeshift.start(ctx, player, playUrl)) {
                 LiveTimeshift.stop()
@@ -1503,6 +1527,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                     Modifier.align(Alignment.TopEnd).padding(end = PT.MarginX, top = PT.MarginY),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (CastController.available) CastButton({ castPicker = true })
                     if (cur.live && Recorder.isRecording(cur.itemId)) PChip("● REC", raw = true)
                     // T-222: read in its own scope; the value changes about once a second on HLS channels
                     if (cur.live) LiveChipSlot { behindSec }
@@ -1978,6 +2003,15 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                 Panel.NONE -> {}
             }
         }
+        if (casting) {
+            CastOverlay(
+                title = cur.title, live = cur.live, stepMs = step,
+                onPrev = if (cur.live) ({ zap(-1) }) else if (hasPrev) ({ playEpisode(epList[epIdx - 1]) }) else null,
+                onNext = if (cur.live) ({ zap(1) }) else if (hasNext) ({ playEpisode(epList[epIdx + 1]) }) else null,
+                onDevices = { castPicker = true }, onBack = { saveProgress(); onBack() }
+            )
+        }
+        if (castPicker) CastDialog { castPicker = false }
     }
 }
 
