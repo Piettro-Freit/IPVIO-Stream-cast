@@ -630,6 +630,22 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
     val castEnds = remember { CastController.finished }
     LaunchedEffect(CastController.finished) { if (casting && CastController.finished != castEnds) onEnded() }
 
+    // Cast: the queue moved on by itself, so this screen follows and marks the finished episode as seen
+    LaunchedEffect(CastController.loadedKey) {
+        val key = CastController.loadedKey ?: return@LaunchedEffect
+        val si = seriesItem ?: return@LaunchedEffect
+        if (!casting || cur.live || key == cur.url) return@LaunchedEffect
+        val i = epList.indexOfFirst { e -> e.url == key || e.variants.any { it.url == key } }
+        // Only forwards: a title just chosen on the phone must not be replaced by the one still running
+        val from = epList.indexOfFirst { it.season == cur.season && it.num == cur.episode }
+        if (from < 0 || i <= from) return@LaunchedEffect
+        val d = CastController.durationOf(cur.url)
+        if (d > 0) EpProgress.put(ctx, cur.itemId, cur.season, cur.episode, d, d)
+        val e = epList[i]
+        History.add(ctx, si.id)
+        cur = PlayReq(si.title + " S" + e.season + "E" + e.num, key, si.id, false, 0L, cur.tmdbId, e.season, e.num)
+    }
+
     var lastBackAt by remember { mutableLongStateOf(0L) }
     fun handleBack() {
         // Duplicate back events (key + system) must not first close the menu and right after that the stream
@@ -943,7 +959,16 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
             player.stop()
             player.clearMediaItems()
             buffering = false; controls = false; tookPending = false
-            CastController.load(cur.url, playUrl, cur.title, isLive, at)
+            // Series: the rest of the season goes along (not for Stalker portals, their addresses expire)
+            val si = seriesItem
+            val queue = if (si == null || cur.live || cur.archive != null || !AppSettings.autoNext || epIdx < 0 || StalkerLogic.isItem(cur.url)) emptyList() else {
+                val saved = VariantPref.get(ctx, si.id)
+                epList.drop(epIdx + 1).takeWhile { it.season == cur.season }.take(CastController.MAX_NEXT).map { e ->
+                    val u = pickVariant(e, saved.first, saved.second, saved.third, PlaybackPrefs.cap(ctx)).url
+                    CastController.Next(u, u, si.title + " S" + e.season + "E" + e.num)
+                }
+            }
+            CastController.load(cur.url, playUrl, cur.title, isLive, at, queue)
             return@LaunchedEffect
         }
         val castAt = CastController.takeResume(cur.url)?.takeIf { !cur.live }

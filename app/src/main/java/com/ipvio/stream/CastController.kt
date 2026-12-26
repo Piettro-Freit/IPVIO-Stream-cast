@@ -8,18 +8,28 @@ import androidx.compose.runtime.setValue
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaQueueData
+import com.google.android.gms.cast.MediaQueueItem
 import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import org.json.JSONObject
 
 /**
  * Google Cast on phone and tablet. All calls on the main thread. Without Google Play services [available] stays false
  * and the app plays as before.
  */
 object CastController {
+    /** A following title of the queue; [key] is its address in the player. */
+    class Next(val key: String, val url: String, val title: String)
+
+    /** The receiver message is limited in size, so the queue is too. */
+    const val MAX_NEXT = 29
+    private const val KEY = "key"
+
     var available by mutableStateOf(false)
         private set
     var connected by mutableStateOf(false)
@@ -33,13 +43,15 @@ object CastController {
     /** Counts titles that played to the end on the Chromecast. */
     var finished by mutableIntStateOf(0)
         private set
-    /** Key (the player's address) of what is on the Chromecast. */
-    var loadedKey: String? = null
+    /** Key (the player's address) of what is on the Chromecast; changes when the queue moves on. */
+    var loadedKey by mutableStateOf<String?>(null)
         private set
 
     private var cast: CastContext? = null
     private var resume: Pair<String, Long>? = null
     private var finishHandled = false
+    private var loading = false
+    private val durations = HashMap<String, Long>()
 
     private val client: RemoteMediaClient?
         get() = cast?.sessionManager?.currentCastSession?.remoteMediaClient
@@ -48,9 +60,17 @@ object CastController {
         override fun onStatusUpdated() {
             val c = client ?: return
             playing = c.isPlaying
+            // Status of the previous title can still arrive while a new one is loading
+            if (!loading) c.mediaStatus?.let { st ->
+                val key = st.getQueueItemById(st.currentItemId)?.media?.customData?.optString(KEY)
+                if (!key.isNullOrEmpty()) {
+                    if (key != loadedKey) { loadedKey = key; finishHandled = false }
+                    if (c.streamDuration > 0) durations[key] = c.streamDuration
+                }
+            }
             if (c.playerState == MediaStatus.PLAYER_STATE_IDLE) {
                 if (c.idleReason == MediaStatus.IDLE_REASON_ERROR) error = "O Chromecast não conseguiu reproduzir este stream."
-                if (c.idleReason == MediaStatus.IDLE_REASON_FINISHED && !finishHandled && loadedKey != null) { finishHandled = true; finished++ }
+                if (c.idleReason == MediaStatus.IDLE_REASON_FINISHED && (c.mediaStatus?.loadingItemId ?: 0) == 0 && !finishHandled && loadedKey != null) { finishHandled = true; finished++ }
             }
         }
     }
@@ -94,13 +114,27 @@ object CastController {
         connected = false
         playing = false
         loadedKey = null
+        loading = false
+        durations.clear()
         error = null
     }
 
-    fun load(key: String, url: String, title: String, live: Boolean, startMs: Long) {
+    private fun info(key: String, title: String, target: CastUrlLogic.Target, live: Boolean): MediaInfo {
+        val meta = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply { putString(MediaMetadata.KEY_TITLE, title) }
+        return MediaInfo.Builder(target.url)
+            .setStreamType(if (live) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(target.contentType)
+            .setMetadata(meta)
+            .setCustomData(JSONObject().put(KEY, key))
+            .build()
+    }
+
+    /** [next] plays on the Chromecast by itself, also when the phone is off. */
+    fun load(key: String, url: String, title: String, live: Boolean, startMs: Long, next: List<Next> = emptyList()) {
         val c = client ?: return
-        // The same title is already running (player screen opened again): leave it alone
-        if (key == loadedKey && c.hasMediaSession() && c.playerState != MediaStatus.PLAYER_STATE_IDLE) return
+        // The same title is already running (player screen opened again, or the queue moved on): leave it alone
+        if (key == loadedKey && c.hasMediaSession() &&
+            (c.playerState != MediaStatus.PLAYER_STATE_IDLE || (c.mediaStatus?.loadingItemId ?: 0) != 0)) return
         loadedKey = key
         finishHandled = false
         error = null
@@ -110,18 +144,27 @@ object CastController {
             c.stop()
             return
         }
-        val meta = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply { putString(MediaMetadata.KEY_TITLE, title) }
-        val info = MediaInfo.Builder(target.url)
-            .setStreamType(if (live) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType(target.contentType)
-            .setMetadata(meta)
-            .build()
-        val request = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true)
-        if (!live) request.setCurrentTime(startMs.coerceAtLeast(0L))
+        val items = ArrayList<MediaQueueItem>()
+        items.add(MediaQueueItem.Builder(info(key, title, target, live)).setAutoplay(true).build())
+        for (n in next.take(MAX_NEXT)) {
+            // Stop at the first one the Chromecast cannot play, so no episode is skipped silently
+            val t = CastUrlLogic.target(n.url, false) ?: break
+            items.add(MediaQueueItem.Builder(info(n.key, n.title, t, false)).setAutoplay(true).setPreloadTime(20.0).build())
+        }
+        val start = if (live) 0L else startMs.coerceAtLeast(0L)
+        val queue = MediaQueueData.Builder().setItems(items).setStartIndex(0)
+        if (!live) queue.setStartTime(start)
+        val request = MediaLoadRequestData.Builder().setQueueData(queue.build()).setAutoplay(true)
+        if (!live) request.setCurrentTime(start)
+        loading = true
         c.load(request.build()).setResultCallback { r ->
-            if (!r.status.isSuccess && loadedKey == key) error = "Falha ao enviar para o Chromecast (código " + r.status.statusCode + ")."
+            if (loadedKey != key) return@setResultCallback
+            loading = false
+            if (!r.status.isSuccess) error = "Falha ao enviar para o Chromecast (código " + r.status.statusCode + ")."
         }
     }
+
+    fun durationOf(key: String): Long = durations[key] ?: 0L
 
     /** Position to continue at on the phone after casting [key] ended; used once. */
     fun takeResume(key: String): Long? {
