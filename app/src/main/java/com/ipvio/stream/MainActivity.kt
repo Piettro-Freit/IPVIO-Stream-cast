@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
         LiveSettings.init(this); StartPerf.step("LiveSettings.init")
         Recorder.attach(this)
         MobilePrefs.apply(this); StartPerf.step("MobilePrefs.apply")
+        CastController.init(this)   // phone and tablet: reconnect to a running cast and mark what the TV played
         MobilePrefs.applySystemBars(this)   // T-224b: full screen on phone and tablet (no-op on TV)
         StartPerf.step("MobilePrefs.applySystemBars")
         // Fresh start (not just a rotated/recreated screen): "Resume last watched at start" may apply again.

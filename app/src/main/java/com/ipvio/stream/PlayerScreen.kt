@@ -631,18 +631,22 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
     LaunchedEffect(CastController.finished) { if (casting && CastController.finished != castEnds) onEnded() }
 
     // Cast: the queue moved on by itself, so this screen follows and marks the finished episode as seen
+    val castShown = remember { arrayOf("") }   // the address this screen has seen on the Chromecast
     LaunchedEffect(CastController.loadedKey) {
         val key = CastController.loadedKey ?: return@LaunchedEffect
+        if (key == cur.url) { castShown[0] = key; return@LaunchedEffect }
         val si = seriesItem ?: return@LaunchedEffect
-        if (!casting || cur.live || key == cur.url) return@LaunchedEffect
+        // Follow only from the title shown here: a title just chosen must not be replaced by the one still running
+        if (!casting || cur.live || castShown[0] != cur.url) return@LaunchedEffect
         val i = epList.indexOfFirst { e -> e.url == key || e.variants.any { it.url == key } }
-        // Only forwards: a title just chosen on the phone must not be replaced by the one still running
+        // Only forwards
         val from = epList.indexOfFirst { it.season == cur.season && it.num == cur.episode }
         if (from < 0 || i <= from) return@LaunchedEffect
         val d = CastController.durationOf(cur.url)
         if (d > 0) EpProgress.put(ctx, cur.itemId, cur.season, cur.episode, d, d)
         val e = epList[i]
         History.add(ctx, si.id)
+        castShown[0] = key
         cur = PlayReq(si.title + " S" + e.season + "E" + e.num, key, si.id, false, 0L, cur.tmdbId, e.season, e.num)
     }
 
@@ -954,21 +958,24 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
         if (casting) {
             // Cast: the Chromecast loads the stream itself; the phone stops (IPTV providers often allow one connection only)
             val isLive = cur.live && cur.archive == null
-            val at = if (isLive) 0L else maxOf(cur.startMs, player.currentPosition)
+            val onPhone = player.currentMediaItem?.localConfiguration?.uri?.toString() == playUrl
+            val at = if (isLive) 0L else if (onPhone) player.currentPosition else cur.startMs
             LiveTimeshift.stop()
             player.stop()
             player.clearMediaItems()
             buffering = false; controls = false; tookPending = false
             // Series: the rest of the season goes along (not for Stalker portals, their addresses expire)
             val si = seriesItem
-            val queue = if (si == null || cur.live || cur.archive != null || !AppSettings.autoNext || epIdx < 0 || StalkerLogic.isItem(cur.url)) emptyList() else {
+            val queue = if (si == null || cur.live || cur.archive != null || epIdx < 0 || StalkerLogic.isItem(cur.url)) emptyList() else {
                 val saved = VariantPref.get(ctx, si.id)
                 epList.drop(epIdx + 1).takeWhile { it.season == cur.season }.take(CastController.MAX_NEXT).map { e ->
                     val u = pickVariant(e, saved.first, saved.second, saved.third, PlaybackPrefs.cap(ctx)).url
-                    CastController.Next(u, u, si.title + " S" + e.season + "E" + e.num)
+                    CastController.Next(u, u, si.title + " S" + e.season + "E" + e.num, e.season, e.num)
                 }
             }
-            CastController.load(cur.url, playUrl, cur.title, isLive, at, queue)
+            val episode = if (si == null || cur.live || cur.archive != null || epIdx < 0 || StalkerLogic.isItem(cur.url)) null
+                else si.id to CastSync.Ep(cur.url, cur.season, cur.episode, cur.title)
+            CastController.load(cur.url, playUrl, cur.title, isLive, at, queue, episode)
             return@LaunchedEffect
         }
         val castAt = CastController.takeResume(cur.url)?.takeIf { !cur.live }

@@ -24,7 +24,7 @@ import org.json.JSONObject
  */
 object CastController {
     /** A following title of the queue; [key] is its address in the player. */
-    class Next(val key: String, val url: String, val title: String)
+    class Next(val key: String, val url: String, val title: String, val season: Int, val num: Int)
 
     /** The receiver message is limited in size, so the queue is too. */
     const val MAX_NEXT = 29
@@ -48,6 +48,7 @@ object CastController {
         private set
 
     private var cast: CastContext? = null
+    private var app: Context? = null
     private var resume: Pair<String, Long>? = null
     private var finishHandled = false
     private var loading = false
@@ -56,10 +57,25 @@ object CastController {
     private val client: RemoteMediaClient?
         get() = cast?.sessionManager?.currentCastSession?.remoteMediaClient
 
+    /** Brings the phone up to date with what the TV played, also after the app was closed. */
+    private fun sync() {
+        val ctx = app ?: return
+        val session = cast?.sessionManager?.currentCastSession ?: return
+        val c = session.remoteMediaClient ?: return
+        if (loading) return
+        val st = c.mediaStatus ?: return
+        val finished = st.playerState == MediaStatus.PLAYER_STATE_IDLE && st.idleReason == MediaStatus.IDLE_REASON_FINISHED && st.loadingItemId == 0
+        val key = c.mediaInfo?.customData?.optString(KEY)?.takeIf { it.isNotEmpty() }
+        runCatching {
+            CastSync.update(ctx, session.sessionId ?: return, key, finished, c.approximateStreamPosition, c.streamDuration.coerceAtLeast(0L), durations)
+        }
+    }
+
     private val mediaCallback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() {
             val c = client ?: return
             playing = c.isPlaying
+            sync()
             // Status of the previous title can still arrive while a new one is loading
             if (!loading) c.mediaStatus?.let { st ->
                 val key = st.getQueueItemById(st.currentItemId)?.media?.customData?.optString(KEY)
@@ -94,6 +110,7 @@ object CastController {
     @Suppress("DEPRECATION")
     fun init(ctx: Context) {
         if (cast != null || !MobilePrefs.isMobile(ctx)) return
+        app = ctx.applicationContext
         runCatching {
             val c = CastContext.getSharedInstance(ctx.applicationContext)
             c.sessionManager.addSessionManagerListener(sessions, CastSession::class.java)
@@ -108,6 +125,7 @@ object CastController {
         deviceName = s.castDevice?.friendlyName ?: "Chromecast"
         error = null
         connected = true
+        sync()
     }
 
     private fun detach() {
@@ -130,7 +148,7 @@ object CastController {
     }
 
     /** [next] plays on the Chromecast by itself, also when the phone is off. */
-    fun load(key: String, url: String, title: String, live: Boolean, startMs: Long, next: List<Next> = emptyList()) {
+    fun load(key: String, url: String, title: String, live: Boolean, startMs: Long, next: List<Next> = emptyList(), series: Pair<String, CastSync.Ep>? = null) {
         val c = client ?: return
         // The same title is already running (player screen opened again, or the queue moved on): leave it alone
         if (key == loadedKey && c.hasMediaSession() &&
@@ -140,6 +158,7 @@ object CastController {
         error = null
         val target = CastUrlLogic.target(url, live)
         if (target == null) {
+            loading = false
             error = "Este formato não funciona no Chromecast. Assista no celular."
             c.stop()
             return
@@ -150,6 +169,12 @@ object CastController {
             // Stop at the first one the Chromecast cannot play, so no episode is skipped silently
             val t = CastUrlLogic.target(n.url, false) ?: break
             items.add(MediaQueueItem.Builder(info(n.key, n.title, t, false)).setAutoplay(true).setPreloadTime(20.0).build())
+        }
+        app?.let { ctx ->
+            val session = cast?.sessionManager?.currentCastSession?.sessionId
+            if (series == null || session == null) CastSync.clear(ctx)
+            else CastSync.remember(ctx, session, series.first,
+                listOf(series.second) + next.take(items.size - 1).map { CastSync.Ep(it.key, it.season, it.num, it.title) })
         }
         val start = if (live) 0L else startMs.coerceAtLeast(0L)
         val queue = MediaQueueData.Builder().setItems(items).setStartIndex(0)
