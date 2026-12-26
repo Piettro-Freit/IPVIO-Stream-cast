@@ -128,6 +128,10 @@ dependencies {
     // T-049e: VPN with WireGuard (official tunnel library, Apache-2.0; runs the Go backend and the VpnService). See AppVpn.kt
     implementation("com.wireguard.android:tunnel:1.0.20230706")
 
+    // Google Cast on phone and tablet (CastController.kt). Proprietary Google library, see the note in CAST.md
+    implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
+
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
 
