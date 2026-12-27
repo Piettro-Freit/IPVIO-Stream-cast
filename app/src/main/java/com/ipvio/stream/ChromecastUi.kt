@@ -41,7 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.CastMediaControlIntent
@@ -101,7 +101,7 @@ fun CastDialog(onDismiss: () -> Unit) {
         refresh()
         onDispose { router.removeCallback(callback) }
     }
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss, properties = DialogProperties()) {
         Column(
             Modifier.widthIn(min = 260.dp, max = 420.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1B2030))
                 .verticalScroll(rememberScrollState()).padding(20.dp),

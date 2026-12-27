@@ -24,7 +24,7 @@ import org.json.JSONObject
  */
 object CastController {
     /** A following title of the queue; [key] is its address in the player. */
-    class Next(val key: String, val url: String, val title: String, val season: Int, val num: Int)
+    class Next(val key: String, val url: String, val title: String, val season: Int, val num: Int, val itemId: String)
 
     /** The receiver message is limited in size, so the queue is too. */
     const val MAX_NEXT = 29
@@ -148,7 +148,7 @@ object CastController {
     }
 
     /** [next] plays on the Chromecast by itself, also when the phone is off. */
-    fun load(key: String, url: String, title: String, live: Boolean, startMs: Long, next: List<Next> = emptyList(), series: Pair<String, CastSync.Ep>? = null) {
+    fun load(key: String, url: String, title: String, live: Boolean, startMs: Long, next: List<Next> = emptyList(), first: CastSync.Ep? = null) {
         val c = client ?: return
         // The same title is already running (player screen opened again, or the queue moved on): leave it alone
         if (key == loadedKey && c.hasMediaSession() &&
@@ -172,9 +172,9 @@ object CastController {
         }
         app?.let { ctx ->
             val session = cast?.sessionManager?.currentCastSession?.sessionId
-            if (series == null || session == null) CastSync.clear(ctx)
-            else CastSync.remember(ctx, session, series.first,
-                listOf(series.second) + next.take(items.size - 1).map { CastSync.Ep(it.key, it.season, it.num, it.title) })
+            if (first == null || session == null) CastSync.clear(ctx)
+            else CastSync.remember(ctx, session,
+                listOf(first) + next.take(items.size - 1).map { CastSync.Ep(it.key, it.itemId, it.season, it.num, it.title) })
         }
         val start = if (live) 0L else startMs.coerceAtLeast(0L)
         val queue = MediaQueueData.Builder().setItems(items).setStartIndex(0)
