@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 1.6.1
+## 1.6.1 (versionCode 26)
 
 - Chromecast, movie sequel queue, updates from the cast fork.
 
